@@ -888,6 +888,99 @@ function drawCreature(c, neckBottomX, neckBottomY, headX, headY, size, mouthOpen
   }
 }
 
+// 🦾 A MECHANICAL CLAW: a metal wrist and three long pointy metal fingers.
+// (x, y) = where the hand is. angle = which way the arm is pointing.
+// open = how wide the fingers spread: 0 = clamped shut, 1 = wide open.
+function drawMechClaw(c, x, y, angle, s, open) {
+  c.save();
+  c.translate(x, y);      // move the "pen" to the hand...
+  c.rotate(angle);        // ...and turn it to point the way the arm points
+  const metal = "#a8a8a8", dark = "#333", bolt = "#666";
+
+  // The wrist: a metal tube with two dark bands.
+  c.fillStyle = metal;
+  c.strokeStyle = dark;
+  c.lineWidth = s * 0.025;
+  c.fillRect(-s * 0.05, -s * 0.08, s * 0.3, s * 0.16);
+  c.strokeRect(-s * 0.05, -s * 0.08, s * 0.3, s * 0.16);
+  c.fillStyle = "#555";
+  c.fillRect(s * 0.04, -s * 0.08, s * 0.03, s * 0.16);
+  c.fillRect(s * 0.14, -s * 0.08, s * 0.03, s * 0.16);
+
+  // Three fingers, each with two parts: a straight part, then a pointy tip.
+  for (const finger of [-1, 0, 1]) {
+    const spread = finger * (0.15 + 0.5 * open);         // open = fingers fan out
+    const baseX = s * 0.25, baseY = finger * s * 0.05;
+    const jointX = baseX + Math.cos(spread) * s * 0.32;
+    const jointY = baseY + Math.sin(spread) * s * 0.32;
+    const tipAngle = spread - finger * 0.7;               // the tips curl inward, like a grabber
+    const tipX = jointX + Math.cos(tipAngle) * s * 0.38;
+    const tipY = jointY + Math.sin(tipAngle) * s * 0.38;
+
+    // The straight part: dark outline first, then metal on top.
+    c.lineCap = "round";
+    for (const [color, width] of [[dark, 0.1], [metal, 0.065]]) {
+      c.strokeStyle = color;
+      c.lineWidth = s * width;
+      c.beginPath();
+      c.moveTo(baseX, baseY);
+      c.lineTo(jointX, jointY);
+      c.stroke();
+    }
+    // The pointy tip: a skinny triangle.
+    const sideX = -Math.sin(tipAngle) * s * 0.035, sideY = Math.cos(tipAngle) * s * 0.035;
+    c.fillStyle = metal;
+    c.beginPath();
+    c.moveTo(jointX + sideX, jointY + sideY);
+    c.lineTo(jointX - sideX, jointY - sideY);
+    c.lineTo(tipX, tipY);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    // Bolts at the joints, so it looks like a machine.
+    c.fillStyle = bolt;
+    for (const [bx, by] of [[baseX, baseY], [jointX, jointY]]) {
+      c.beginPath();
+      c.arc(bx, by, s * 0.035, 0, Math.PI * 2);
+      c.fill();
+    }
+  }
+  c.restore();
+}
+
+// 💪 HIS LONG YELLOW ARMS, pulling him along like climbing a rope.
+// phase = where the arms are in their pulling rhythm (it keeps going up).
+function drawHunterArms(c, shoulderX, shoulderY, floorY, s, phase) {
+  for (const side of [-1, 1]) {                  // -1 = left arm, 1 = right arm
+    // The two arms take turns: when one reaches, the other pulls.
+    const rhythm = phase + (side > 0 ? Math.PI : 0);
+    const reach = (Math.sin(rhythm) + 1) / 2;    // 0 = pulled in, 1 = reached far toward you
+    const lift = Math.max(0, Math.cos(rhythm));  // the arm lifts up while it reaches forward
+    // Reaching toward you = farther out AND lower on the screen (closer to you).
+    // (Not too wide, or his arms poke into the hallway walls!)
+    const handX = shoulderX + side * s * (0.6 + reach * 0.6);
+    const handY = floorY + s * (reach * 0.3 - 0.1) - lift * s * 0.6;
+    // The elbow bends up and out.
+    const elbowX = (shoulderX + handX) / 2 + side * s * 0.3;
+    const elbowY = Math.min(shoulderY, handY) - s * 0.4;
+
+    // The arm: a long bendy yellow line with a dark outline (like his neck).
+    c.lineCap = "round";
+    for (const [color, width] of [["#8a7400", 0.16], [YELLOW, 0.11]]) {
+      c.strokeStyle = color;
+      c.lineWidth = s * width;
+      c.beginPath();
+      c.moveTo(shoulderX, shoulderY);
+      c.quadraticCurveTo(elbowX, elbowY, handX, handY);
+      c.stroke();
+    }
+    // The claw points the way the arm is going at the hand.
+    // Open while reaching, clamped shut while pulling.
+    const armAngle = Math.atan2(handY - elbowY, handX - elbowX);
+    drawMechClaw(c, handX, handY, armAngle, s, 0.15 + lift * 0.85);
+  }
+}
+
 // The box in your hands (and HIM, if he's popped).
 function drawHeldJack(w, h, now) {
   const size = Math.min(w, h) * 0.3;          // how big HE is
@@ -1080,8 +1173,11 @@ function draw(now) {
       }
       const hc = hunterCanvas.getContext("2d");
       hc.clearRect(0, 0, w, h);
-      drawCreature(hc, screenX, floorY, screenX + sway, horizon - wallSize * 0.15,
-                   wallSize * 0.35, 1.3);
+      const headY = horizon - wallSize * 0.15;
+      const shoulderY = floorY - (floorY - headY) * 0.45;   // arms come out of his neck
+      const pullPhase = now / 1000 * hunterSpeed * 3.5;     // faster walker = faster pulling
+      drawHunterArms(hc, screenX + sway * 0.5, shoulderY, floorY, wallSize * 0.35, pullPhase);
+      drawCreature(hc, screenX, floorY, screenX + sway, headY, wallSize * 0.35, 1.3);
       ctx.save();
       // ...then fade the whole picture into the dark at the edge of your flashlight...
       ctx.globalAlpha = Math.max(0.05, Math.min(1, 1.3 - ahead / lightReach));
