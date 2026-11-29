@@ -18,7 +18,7 @@
 // =====================================================================
 
 const canvas = document.getElementById("game");
-const ctx = canvas.getContext("2d");
+let ctx = canvas.getContext("2d");   // "let", because the TV room borrows the paintbrush for a moment
 
 // Make the canvas match the screen size (and fix it if the window changes).
 function resize() {
@@ -147,7 +147,7 @@ const hunterCanvas = document.createElement("canvas");   // a hidden canvas for 
 function letHunterLoose() {
   hunter.loose = true;
   // He starts in the room FARTHEST from you (count steps from you, pick the biggest).
-  const stepsFromYou = countStepsFrom(Math.floor(player.x), Math.floor(player.y));
+  const stepsFromYou = countStepsFrom(...playerSquare());
   let farthest = 0;
   for (let y = 1; y < gridSize; y += 2) {
     for (let x = 1; x < gridSize; x += 2) {
@@ -162,10 +162,18 @@ function letHunterLoose() {
 
 // Every frame: take a little step toward you, following the hallways.
 function moveHunter(seconds) {
-  const myX = Math.floor(player.x), myY = Math.floor(player.y);
+  const [myX, myY] = playerSquare();
   const hisX = Math.floor(hunter.x), hisY = Math.floor(hunter.y);
-  let targetX = player.x, targetY = player.y;          // same square? come straight at you
-  if (myX !== hisX || myY !== hisY) {
+  const youreInTheRoom = inTheTvRoom();
+  const hesInTheDoorway = hisX === doorX && hisY === doorY;
+  let targetX = player.x, targetY = player.y;          // come straight at you...
+  if (hisX < 0 || (youreInTheRoom && doorOpen && hesInTheDoorway)) {
+    // ...he's in the TV room (or the open doorway) with you. RUN.
+  } else if (myX === hisX && myY === hisY) {
+    // Same square as you? Come straight at you. BUT if you're hiding in the
+    // TV room with the door shut, he just waits right outside it... 😨
+    if (youreInTheRoom) { targetX = hisX + 0.5; targetY = hisY + 0.5; }
+  } else {
     // Otherwise: count steps from YOU, then he moves to whichever
     // neighbor square is one step closer. (Water flowing downhill... to you.)
     const stepsFromYou = countStepsFrom(myX, myY);
@@ -190,8 +198,8 @@ function moveHunter(seconds) {
 
 // 📦🔍 The empty box tells you where he is: how far, and which way.
 function whereIsHunter() {
-  const stepsFromYou = countStepsFrom(Math.floor(player.x), Math.floor(player.y));
-  const steps = stepsFromYou[Math.floor(hunter.y)][Math.floor(hunter.x)];
+  const stepsFromYou = countStepsFrom(...playerSquare());
+  const steps = hunter.x < 0 ? 0 : stepsFromYou[Math.floor(hunter.y)][Math.floor(hunter.x)];
   const howFar = steps < 6 ? "he's VERY close..." : steps < 14 ? "he's getting closer..." : "he's far away...";
   // Which way is he, compared to where you're looking? (-180° to 180°)
   let turn = Math.atan2(hunter.y - player.y, hunter.x - player.x) - player.angle;
@@ -232,18 +240,53 @@ for (let down = 0; down < 2; down++) {
   }
 }
 
+// 🚪 THE REAL ROOM. It's built to the LEFT of the maze, at squares -1 to -4
+// (the maze starts at square 0). The door is in the maze's outside wall,
+// right next to the spawn point.
+//      -5  -4  -3  -2  -1 | 0  (maze →)
+//   0  ▓   ▓   ▓   ▓   ▓  | ▓
+//   1  ▓   .   .   .   .  | 🚪  ← the door, next to where you start
+//   2  ▓   .   .   .   .  | ▓
+//   3  ▓   .   .   .   .  | ▓
+//   4  ▓   ▓   ▓   ▓   ▓  | ▓        ▓ = a wall covered in TVs
+const doorX = 0, doorY = 1;
+let doorOpen = false;
+let hearingTvs = false;   // is the TV hum playing?
+
+function inTheTvRoom() { return player.x < 0; }
+function nearDoor() { return Math.hypot(player.x - (doorX + 0.5), player.y - (doorY + 0.5)) < 1.3; }
+
+// Press E next to the door: open it (or close it).
+function toggleDoor() {
+  doorOpen = !doorOpen;
+  maze[doorY][doorX] = doorOpen ? 0 : 3;   // 0 = you can walk through, 3 = closed door
+  if (audio) playNoise(audio.currentTime, 0.25, doorOpen ? 400 : 200, 0.4);   // creeeak / thud
+}
+
+// Press E inside the room: look closely at all the TVs (full screen).
 function enterTvRoom() {
   inTvRoom = true;
   for (const key in keysDown) keysDown[key] = false;   // stop walking
-  player.x = 1.5; player.y = 1.5;
-  startTvHum();
 }
-
 function leaveTvRoom() {
   inTvRoom = false;
-  player.x = 1.5; player.y = 1.5;
-  player.angle = maze[2][1] === 0 ? Math.PI / 2 : 0;   // facing away from the door
-  stopTvHum();
+}
+
+// 🎮 What does E (or the phone button) do? Depends on where you are!
+function pressAction() {
+  startGame();
+  if (inTvRoom) leaveTvRoom();               // stop looking at the TVs
+  else if (nearDoor()) toggleDoor();         // open / close the door
+  else if (inTheTvRoom()) enterTvRoom();     // look closely at the TVs
+  else grabPress();                          // pick up the box
+}
+
+// Where should the hunter (and the box's "where is he?") count steps from?
+// If you're in the TV room, that's off the maze grid, so use the doorway
+// (if it's open) or the spawn room right outside it (if it's shut).
+function playerSquare() {
+  if (!inTheTvRoom()) return [Math.floor(player.x), Math.floor(player.y)];
+  return doorOpen ? [doorX, doorY] : [1, 1];
 }
 
 // 🔊 TV room sound: the hiss of static and a low electric hum.
@@ -400,6 +443,29 @@ function drawTv(x, y, tvW, tvH, tilt, label, drawPicture, now) {
   ctx.restore();
 }
 
+// 📺 THE TV STICKER SHEET: a hidden canvas with all 9 TV pictures side by side
+// (TV 0 = the map, TVs 1-8 = the cameras). The TV room walls copy slices of it.
+const tvSize = 96;
+const tvSheet = document.createElement("canvas");
+tvSheet.width = tvSize * 9; tvSheet.height = tvSize;
+function paintTvSheet(now) {
+  const realPaintbrush = ctx;
+  ctx = tvSheet.getContext("2d");        // borrow the paintbrush...
+  ctx.fillStyle = "#151515";             // (the wall behind the TVs)
+  ctx.fillRect(0, 0, tvSheet.width, tvSheet.height);
+  drawTv(4, 6, tvSize - 8, tvSize - 12, 0, "MAP", drawMapView, now);
+  tvCameras.forEach((cam, i) => {
+    drawTv((i + 1) * tvSize + 4, 6, tvSize - 8, tvSize - 12, 0, "CAM " + cam.number,
+           (sw, sh, t) => drawCameraView(cam, sw, sh, t), now);
+  });
+  ctx = realPaintbrush;                  // ...and give it back!
+}
+
+// Which TV picture goes on this wall square? (top = true for the upper TV)
+function whichTv(ray, top) {
+  return Math.floor(fakeRandom(ray.wallX * 7 + ray.wallY * 13 + (top ? 0.3 : 0.6)) * 9);
+}
+
 // The whole TV room: TVs everywhere! The map is the big one.
 function drawTvRoom(w, h, now) {
   ctx.fillStyle = "#050505";
@@ -429,7 +495,7 @@ function drawTvRoom(w, h, now) {
   ctx.fillStyle = "rgba(255,255,255,0.6)";
   ctx.textAlign = "center";
   ctx.font = "16px Georgia, serif";
-  ctx.fillText(usingTouch ? "tap to leave the TV room" : "press E to leave the TV room", w / 2, h - 18);
+  ctx.fillText(usingTouch ? "tap to look away" : "press E to look away", w / 2, h - 18);
 }
 const jackRoomX = maze[2][1] === 0 ? 1 : 3;   // the room 2 squares in front of you
 const jackRoomY = maze[2][1] === 0 ? 3 : 1;
@@ -462,7 +528,13 @@ function grabPress() {
 // What's at this spot? (1 = wall, 0 = floor, 2 = exit)
 function whatIsAt(x, y) {
   const col = Math.floor(x), row = Math.floor(y);
-  if (row < 0 || col < 0 || row >= gridSize || col >= gridSize) return 1;
+  // 📺 Left of the maze is the TV room: floor in the middle, TV walls (4) around it.
+  if (col < 0) {
+    if (col >= -4 && row >= 1 && row <= 3) return 0;
+    if (col >= -5 && row >= 0 && row <= 4) return 4;
+    return 1;
+  }
+  if (row < 0 || row >= gridSize || col >= gridSize) return 1;
   return maze[row][col];
 }
 
@@ -475,11 +547,11 @@ const keysDown = {};
 window.addEventListener("keydown", e => {
   keysDown[e.key.toLowerCase()] = true;
   startGame();
-  if (inTvRoom) {   // in the TV room, E (or Space) takes you back out
-    if (e.key.toLowerCase() === "e" || e.key === " ") leaveTvRoom();
-    return;
-  }
-  if (e.key.toLowerCase() === "e") grabPress();
+  // (e.repeat = the key is being HELD and the computer is repeating it. We only
+  // want ONE press, or the door would flap open-shut-open-shut!)
+  if (e.repeat) return;
+  if (inTvRoom && e.key === " ") leaveTvRoom();
+  if (e.key.toLowerCase() === "e") pressAction();
   if (e.key.toLowerCase() === "r") tryAgain();
 });
 
@@ -505,7 +577,7 @@ canvas.addEventListener("touchstart", e => {
       Math.hypot(t.clientX - grabButton.x, t.clientY - grabButton.y) < grabButton.radius;
     if (onButton) {
       grabButton.touchId = t.identifier;   // this finger is pressing the button
-      grabPress();
+      pressAction();
     } else if (!thumb.active) {
       thumb.active = true; thumb.id = t.identifier;   // this finger is walking
       thumb.startX = thumb.x = t.clientX;
@@ -821,7 +893,7 @@ function hunterTurn(seconds) {
   if (Math.hypot(hunter.x - player.x, hunter.y - player.y) < 0.45) {
     hunter.caughtYou = true;
     hunter.loose = false;
-    if (inTvRoom) { inTvRoom = false; stopTvHum(); }   // he found you in the TV room!
+    inTvRoom = false; stopTvHum();   // (if you were watching TV... not anymore!)
     jack.state = "popped";
     jack.popTime = performance.now() - screamTime * 1000;   // skip straight to the ROAR
     bgMusic.gain.setTargetAtTime(0, audio.currentTime, 0.1);
@@ -853,11 +925,16 @@ function update(seconds) {
   const aheadY = whatIsAt(player.x, player.y + stepY + Math.sin(player.angle) * bodySize);
 
   if (aheadX === 2 || aheadY === 2) escaped = true;   // you walked into the EXIT!
-  if (aheadX === 3 || aheadY === 3) { enterTvRoom(); return; }   // 📺 into the TV room!
   if (aheadX === 0) player.x += stepX;                // slide along walls
   if (aheadY === 0) player.y += stepY;
 
   if (walk !== 0) walkTime += seconds;
+
+  // 🔊 Walk into the TV room and you hear the TVs humming. Walk out and it stops.
+  if (inTheTvRoom() !== hearingTvs) {
+    hearingTvs = inTheTvRoom();
+    if (hearingTvs) startTvHum(); else stopTvHum();
+  }
 
   hunterTurn(seconds);
 
@@ -1256,11 +1333,19 @@ function drawHunterInView(c, view) {
   }
   const hc = hunterCanvas.getContext("2d");
   hc.clearRect(0, 0, w, h);
-  const headY = horizon - wallSize * 0.15;
-  const shoulderY = floorY - (floorY - headY) * 0.45;   // arms come out of his neck
+  // 🐛 HE CRAWLS: head down low near the floor, neck trailing out BEHIND him
+  // along the ground, and his claw arms pulling him forward.
   const pullPhase = now / 1000 * hunterSpeed * 3.5;     // faster walker = faster pulling
-  drawHunterArms(hc, screenX + sway * 0.5, shoulderY, floorY, wallSize * 0.35, pullPhase);
-  drawCreature(hc, screenX, floorY, screenX + sway, headY, wallSize * 0.35, 1.3);
+  const headSize = wallSize * 0.35, headRadius = headSize * 0.5;
+  const heave = Math.abs(Math.sin(pullPhase)) * wallSize * 0.04;   // lifts a bit with each pull
+  const headY = floorY - headRadius * 0.9 - heave;
+  // Where his neck ends: on the floor a little farther away (so, closer to the horizon).
+  const neckEndY = horizon + (h / (ahead + 0.9)) / 2 - headRadius * 0.2;
+  const shoulderY = headY + headRadius * 0.6;           // arms come out right behind his head
+  drawCreature(hc, screenX - sway, neckEndY, screenX + sway, headY, headSize, 1.3);
+  drawHunterArms(hc, screenX + sway, shoulderY, floorY, headSize, pullPhase);
+  // Draw his head AGAIN on top, so his arms come out from BEHIND it.
+  drawCreature(hc, screenX + sway, headY, screenX + sway, headY, headSize, 1.3);
   c.save();
   // ...then fade him into the dark if he's far away (fadeReach = how far you can see)...
   c.globalAlpha = Math.max(0.05, Math.min(1, 1.3 - ahead / view.fadeReach));
@@ -1345,6 +1430,8 @@ function draw(now) {
   if (inTvRoom) { drawTvRoom(w, h, now); return; }
   // How bright the TV light through the door window is this frame (it flickers).
   tvFlicker = 120 + Math.random() * 80;
+  // Near (or in) the TV room? Repaint the TV sticker sheet so the TVs are LIVE.
+  if (player.x < 3 && player.y < 5) paintTvSheet(now);
   // Your view bobs up and down a little while you walk, like real footsteps.
   // Looking up moves the horizon DOWN the screen (so you see more ceiling).
   const horizon = h / 2 + lookUpDown + Math.sin(walkTime * 9) * 6;
@@ -1404,6 +1491,26 @@ function draw(now) {
       const glow = Math.floor(tvFlicker * Math.max(0.4, brightness / flashlightPower));
       ctx.fillStyle = `rgb(${glow},${glow},${glow})`;
       ctx.fillRect(x, wallTop + wallHeight * 0.2, columnWidth, wallHeight * 0.2);
+    }
+
+    // 📺 TV ROOM WALLS: two TVs stacked on every wall square. Copy a thin
+    // slice from the sticker sheet: "spot" says how far across the TV we are.
+    // (TVs glow, so they don't go dark like the walls do.)
+    const isTvWall = ray.thing === 4 || (ray.thing === 1 && ray.floorX < 0);
+    if (isTvWall) {
+      // On some walls the picture would come out backwards (like a mirror!),
+      // depending on which way you're facing the wall. So flip those ones.
+      const facingWest = ray.hitSide === 0 && ray.wallX < ray.floorX;
+      const facingSouth = ray.hitSide === 1 && ray.wallY > ray.floorY;
+      const across = facingWest || facingSouth ? 1 - ray.spot : ray.spot;
+      const sliceX = Math.min(tvSize - 1, across * tvSize);
+      ctx.globalAlpha = Math.max(0.55, Math.min(1, 1.6 - ray.distance / 4));
+      ctx.drawImage(tvSheet, whichTv(ray, true) * tvSize + sliceX, 0, 1, tvSize,
+                    x, wallTop, columnWidth, wallHeight / 2);
+      ctx.drawImage(tvSheet, whichTv(ray, false) * tvSize + sliceX, 0, 1, tvSize,
+                    x, wallTop + wallHeight / 2, columnWidth, wallHeight / 2);
+      ctx.globalAlpha = 1;
+      continue;   // no ink arrows on TVs
     }
 
     // 🖋️ Paint the ink arrow on top (almost black, like old ink).
@@ -1520,8 +1627,13 @@ function draw(now) {
   ctx.font = "18px Georgia, serif";
   ctx.fillStyle = "rgba(255,255,255,0.7)";
   const canGrab = (jack.state === "floor" || jack.state === "dud") && nearJack();
+  const press = usingTouch ? "tap 📺 to" : "press E to";
   if (jack.state === "dud" && now - boxMessageTime < 5000) {
     ctx.fillText(boxMessage, w / 2, h - 30);
+  } else if (started && nearDoor()) {
+    ctx.fillText(`${usingTouch ? "tap 🚪 to" : "press E to"} ${doorOpen ? "close" : "open"} the door`, w / 2, h - 30);
+  } else if (started && inTheTvRoom()) {
+    ctx.fillText(`${press} look closely at the TVs`, w / 2, h - 30);
   } else if (started && canGrab) {
     ctx.fillText(usingTouch ? "tap ✋ to pick it up" : "press E to pick it up", w / 2, h - 30);
   } else if (jack.state === "held") {
@@ -1529,7 +1641,7 @@ function draw(now) {
   }
 
   // 📱 The grab / wind button (only for touch screens).
-  grabButton.showing = usingTouch && (canGrab || jack.state === "held");
+  grabButton.showing = usingTouch && (canGrab || jack.state === "held" || nearDoor() || inTheTvRoom());
   if (grabButton.showing) {
     grabButton.x = w - 70;
     grabButton.y = h * 0.5;
@@ -1542,7 +1654,8 @@ function draw(now) {
     ctx.stroke();
     ctx.font = "34px sans-serif";
     ctx.fillStyle = "#fff";
-    ctx.fillText(jack.state === "held" ? "🔄" : "✋", grabButton.x, grabButton.y + 12);
+    const buttonIcon = nearDoor() ? "🚪" : inTheTvRoom() ? "📺" : jack.state === "held" ? "🔄" : "✋";
+    ctx.fillText(buttonIcon, grabButton.x, grabButton.y + 12);
   }
 }
 
