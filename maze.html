@@ -72,6 +72,9 @@ digMaze(0, 0);
 // as far from the start as possible.
 maze[gridSize - 2][gridSize - 1] = 2;
 
+// 📺 The door to the TV ROOM is in the wall right next to the spawn point (3 = TV door).
+maze[1][0] = 3;
+
 // ---------------------------------------------------------------------
 //  💧 COUNTING STEPS (a function we use TWICE: for the arrows AND the monster)
 //  Start at one square = 0 steps. Its neighbors = 1 step. THEIR
@@ -199,6 +202,235 @@ function whereIsHunter() {
                  : degrees > 0 ? "to your right." : "to your left.";
   return howFar + " " + whichWay;
 }
+
+// ---------------------------------------------------------------------
+//  📺 THE TV ROOM — security cameras all over the maze
+// ---------------------------------------------------------------------
+let inTvRoom = false;
+let tvFlicker = 150;
+
+// Put 8 cameras around the maze: 4 across, 2 down, spread out evenly.
+// Each one points down the LONGEST hallway it can see from its room.
+const tvCameras = [];
+for (let down = 0; down < 2; down++) {
+  for (let across = 0; across < 4; across++) {
+    const roomX = Math.floor((across + 0.5) / 4 * mazeSize) * 2 + 1;
+    const roomY = Math.floor((down + 0.5) / 2 * mazeSize) * 2 + 1;
+    let bestDirection = [1, 0], bestLength = -1;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      let length = 0;
+      while (maze[roomY + dy * (length + 1)][roomX + dx * (length + 1)] === 0) length++;
+      if (length > bestLength) { bestLength = length; bestDirection = [dx, dy]; }
+    }
+    // Back the camera up against the wall behind it, so it sees more.
+    tvCameras.push({
+      number: tvCameras.length + 1,
+      x: roomX + 0.5 - bestDirection[0] * 0.35,
+      y: roomY + 0.5 - bestDirection[1] * 0.35,
+      angle: Math.atan2(bestDirection[1], bestDirection[0]),
+    });
+  }
+}
+
+function enterTvRoom() {
+  inTvRoom = true;
+  for (const key in keysDown) keysDown[key] = false;   // stop walking
+  player.x = 1.5; player.y = 1.5;
+  startTvHum();
+}
+
+function leaveTvRoom() {
+  inTvRoom = false;
+  player.x = 1.5; player.y = 1.5;
+  player.angle = maze[2][1] === 0 ? Math.PI / 2 : 0;   // facing away from the door
+  stopTvHum();
+}
+
+// 🔊 TV room sound: the hiss of static and a low electric hum.
+let tvHumSounds = [];
+function startTvHum() {
+  if (!audio) return;
+  const buffer = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const hiss = audio.createBufferSource();
+  hiss.buffer = buffer;
+  hiss.loop = true;
+  const hissFilter = audio.createBiquadFilter();
+  hissFilter.type = "highpass";
+  hissFilter.frequency.value = 3000;
+  const hissVolume = audio.createGain();
+  hissVolume.gain.value = 0.02;
+  hiss.connect(hissFilter).connect(hissVolume).connect(audio.destination);
+  const hum = audio.createOscillator();
+  hum.frequency.value = 60;
+  const humVolume = audio.createGain();
+  humVolume.gain.value = 0.03;
+  hum.connect(humVolume).connect(audio.destination);
+  hiss.start(); hum.start();
+  tvHumSounds = [hiss, hum];
+}
+function stopTvHum() {
+  for (const sound of tvHumSounds) sound.stop();
+  tvHumSounds = [];
+}
+
+// What one camera sees: the same raycasting as your eyes, just from the camera's spot!
+// Returns true if HE is on this camera.
+function drawCameraView(cam, sw, sh, now) {
+  // Security cameras slowly turn back and forth...
+  const angle = cam.angle + Math.sin(now / 2500 + cam.number * 1.7) * 0.45;
+  const lookX = Math.cos(angle), lookY = Math.sin(angle);
+  const sideX = -lookY * 0.8, sideY = lookX * 0.8;   // a bit wider than your eyes
+  const horizon = sh / 2;
+  const floor = ctx.createLinearGradient(0, horizon, 0, sh);
+  floor.addColorStop(0, "#000");
+  floor.addColorStop(1, "#2a2a2a");
+  ctx.fillStyle = floor;
+  ctx.fillRect(0, horizon, sw, sh - horizon);
+
+  const columnWidth = Math.max(2, Math.ceil(sw / 70));
+  const wallDistances = [];
+  for (let x = 0; x < sw; x += columnWidth) {
+    const screenSpot = (2 * x) / sw - 1;
+    const ray = castRay(lookX + sideX * screenSpot, lookY + sideY * screenSpot, cam.x, cam.y);
+    wallDistances.push(ray.distance);
+    let brightness = Math.max(0, 1 - ray.distance / 7);   // cameras see farther than your flashlight
+    if (ray.hitSide === 1) brightness *= 0.75;
+    const shade = ray.thing === 2 ? 255 : ray.thing === 3 ? 140 : 170;
+    const gray = Math.floor(shade * brightness);
+    const wallHeight = sh / ray.distance;
+    ctx.fillStyle = `rgb(${gray},${gray},${gray})`;
+    ctx.fillRect(x, horizon - wallHeight / 2, columnWidth, wallHeight);
+  }
+  return drawHunterInView(ctx, {
+    w: sw, h: sh, horizon, fromX: cam.x, fromY: cam.y, lookX, lookY, sideX, sideY,
+    wallDistances, columnWidth, fadeReach: 7, now,
+  });
+}
+
+// 🗺️ The MAP TV: the whole maze from above. The yellow dot is HIM.
+function drawMapView(sw, sh, now) {
+  const square = Math.min(sw, sh) / gridSize;
+  const left = (sw - square * gridSize) / 2, top = (sh - square * gridSize) / 2;
+  for (let y = 0; y < gridSize; y++) {
+    for (let x = 0; x < gridSize; x++) {
+      const thing = maze[y][x];
+      if (thing === 0) continue;
+      ctx.fillStyle = thing === 1 ? "#666" : thing === 2 ? "#fff" : "#aaa";
+      ctx.fillRect(left + x * square, top + y * square, square + 0.5, square + 0.5);
+    }
+  }
+  const dot = (x, y, radius, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(left + x * square, top + y * square, radius, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  // The cameras: little gray numbers.
+  ctx.fillStyle = "#888";
+  ctx.font = `${Math.max(8, Math.floor(square * 1.1))}px monospace`;
+  ctx.textAlign = "center";
+  for (const cam of tvCameras) ctx.fillText(cam.number, left + cam.x * square, top + cam.y * square + square * 0.4);
+  // The box (if it's sitting on the floor).
+  if (jack.state === "floor" || jack.state === "dud") dot(jack.x, jack.y, square * 0.4, paint(RED, 1));
+  // You (a white dot).
+  dot(player.x, player.y, square * 0.45, "#fff");
+  // HIM: a blinking yellow dot with a pulsing ring.
+  if (hunter.loose && Math.floor(now / 300) % 2 === 0) {
+    dot(hunter.x, hunter.y, square * 0.6, YELLOW);
+    ctx.strokeStyle = YELLOW;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(left + hunter.x * square, top + hunter.y * square, square * (1 + (now % 900) / 300), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  return false;
+}
+
+// One old TV: a plastic frame, a slightly crooked screen, static and scanlines.
+function drawTv(x, y, tvW, tvH, tilt, label, drawPicture, now) {
+  ctx.save();
+  ctx.translate(x + tvW / 2, y + tvH / 2);
+  ctx.rotate(tilt);
+  // The plastic frame.
+  ctx.fillStyle = "#1c1c1c";
+  ctx.strokeStyle = "#3a3a3a";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(-tvW / 2, -tvH / 2, tvW, tvH, tvW * 0.05);
+  else ctx.rect(-tvW / 2, -tvH / 2, tvW, tvH);
+  ctx.fill();
+  ctx.stroke();
+  // The screen.
+  const sw = tvW * 0.86, sh = tvH * 0.8;
+  ctx.translate(-sw / 2, -sh / 2 - tvH * 0.03);
+  ctx.beginPath();
+  ctx.rect(0, 0, sw, sh);
+  ctx.clip();
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, sw, sh);
+  const heIsOnThisTv = drawPicture(sw, sh, now);
+  // Scanlines (dark stripes) and static (random specks), like an old TV.
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  for (let line = 0; line < sh; line += 3) ctx.fillRect(0, line, sw, 1);
+  ctx.fillStyle = "rgba(255,255,255,0.25)";
+  for (let i = 0; i < sw * sh / 400; i++) ctx.fillRect(Math.random() * sw, Math.random() * sh, 1.5, 1.5);
+  // The label, and a blinking REC dot.
+  const fontSize = Math.max(9, Math.floor(sh / 12));
+  ctx.font = `${fontSize}px monospace`;
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#ddd";
+  ctx.fillText(label, fontSize * 0.5, fontSize * 1.3);
+  if (Math.floor(now / 700) % 2 === 0) {
+    ctx.beginPath();
+    ctx.arc(sw - fontSize, fontSize * 0.9, fontSize * 0.35, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // ⚠️ If HE is on this camera: flash a warning!
+  if (heIsOnThisTv && Math.floor(now / 250) % 2 === 0) {
+    ctx.strokeStyle = YELLOW;
+    ctx.lineWidth = Math.max(3, sw * 0.03);
+    ctx.strokeRect(0, 0, sw, sh);
+    ctx.fillStyle = YELLOW;
+    ctx.textAlign = "center";
+    ctx.font = `bold ${fontSize * 1.3}px monospace`;
+    ctx.fillText("! MOTION !", sw / 2, sh - fontSize);
+  }
+  ctx.restore();
+}
+
+// The whole TV room: TVs everywhere! The map is the big one.
+function drawTvRoom(w, h, now) {
+  ctx.fillStyle = "#050505";
+  ctx.fillRect(0, 0, w, h);
+  // Wide screen: 4 across, 3 down. Tall phone screen: 2 across, 5 down.
+  const columns = w >= h ? 4 : 2, rows = w >= h ? 3 : 5;
+  const pad = 10, tvW = (w - pad * 2) / columns, tvH = (h - pad - 50) / rows;
+  const tvAt = (col, row, wide, tall) => [pad + col * tvW + 4, pad + row * tvH + 4, tvW * wide - 8, tvH * tall - 8];
+
+  // The map TV takes up the top-left 2x2 spot.
+  const [mx, my, mw, mh] = tvAt(0, 0, 2, 2);
+  drawTv(mx, my, mw, mh, -0.01, "MAP", drawMapView, now);
+
+  // The camera TVs fill in every other spot, each a little crooked.
+  let camIndex = 0;
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < columns; col++) {
+      if (col < 2 && row < 2) continue;            // that's where the map is
+      const cam = tvCameras[camIndex++];
+      if (!cam) continue;
+      const [x, y, tw, th] = tvAt(col, row, 1, 1);
+      const tilt = (fakeRandom(cam.number * 13) - 0.5) * 0.08;
+      drawTv(x, y, tw, th, tilt, "CAM " + cam.number,
+             (sw, sh, t) => drawCameraView(cam, sw, sh, t), now);
+    }
+  }
+  ctx.fillStyle = "rgba(255,255,255,0.6)";
+  ctx.textAlign = "center";
+  ctx.font = "16px Georgia, serif";
+  ctx.fillText(usingTouch ? "tap to leave the TV room" : "press E to leave the TV room", w / 2, h - 18);
+}
 const jackRoomX = maze[2][1] === 0 ? 1 : 3;   // the room 2 squares in front of you
 const jackRoomY = maze[2][1] === 0 ? 3 : 1;
 const jack = {
@@ -243,6 +475,10 @@ const keysDown = {};
 window.addEventListener("keydown", e => {
   keysDown[e.key.toLowerCase()] = true;
   startGame();
+  if (inTvRoom) {   // in the TV room, E (or Space) takes you back out
+    if (e.key.toLowerCase() === "e" || e.key === " ") leaveTvRoom();
+    return;
+  }
   if (e.key.toLowerCase() === "e") grabPress();
   if (e.key.toLowerCase() === "r") tryAgain();
 });
@@ -263,6 +499,7 @@ canvas.addEventListener("touchstart", e => {
   startGame();
   usingTouch = true;
   tryAgain();   // (only does something if you've been eaten)
+  if (inTvRoom) { leaveTvRoom(); return; }   // tap anywhere to leave the TV room
   for (const t of e.changedTouches) {
     const onButton = grabButton.showing &&
       Math.hypot(t.clientX - grabButton.x, t.clientY - grabButton.y) < grabButton.radius;
@@ -576,6 +813,21 @@ const screamTime = 1.2;   // 🦁 he ROARS and lunges at you
 const chompTime  = 2.9;   // 🦷 CHOMP (the roar is long, so this comes a bit later)
 const burpTime   = 3.6;   // 😂 BUUURP
 
+// 👣 The hunter creeps toward you... and if he reaches you: ROAR, CHOMP.
+// (This keeps happening even while you're watching TV. Don't stay too long!)
+function hunterTurn(seconds) {
+  if (!hunter.loose) return;
+  moveHunter(seconds);
+  if (Math.hypot(hunter.x - player.x, hunter.y - player.y) < 0.45) {
+    hunter.caughtYou = true;
+    hunter.loose = false;
+    if (inTvRoom) { inTvRoom = false; stopTvHum(); }   // he found you in the TV room!
+    jack.state = "popped";
+    jack.popTime = performance.now() - screamTime * 1000;   // skip straight to the ROAR
+    bgMusic.gain.setTargetAtTime(0, audio.currentTime, 0.1);
+  }
+}
+
 function update(seconds) {
   // After he pops, you're frozen in fear... and the timeline plays out.
   if (jack.state === "popped" || jack.state === "eaten") {
@@ -586,6 +838,7 @@ function update(seconds) {
     return;
   }
   if (!started || escaped) return;
+  if (inTvRoom) { hunterTurn(seconds); return; }   // watching TV: you stand still, he doesn't
   const { walk, turn } = getControls();
 
   player.angle += turn * turnSpeed * seconds;
@@ -600,22 +853,13 @@ function update(seconds) {
   const aheadY = whatIsAt(player.x, player.y + stepY + Math.sin(player.angle) * bodySize);
 
   if (aheadX === 2 || aheadY === 2) escaped = true;   // you walked into the EXIT!
+  if (aheadX === 3 || aheadY === 3) { enterTvRoom(); return; }   // 📺 into the TV room!
   if (aheadX === 0) player.x += stepX;                // slide along walls
   if (aheadY === 0) player.y += stepY;
 
   if (walk !== 0) walkTime += seconds;
 
-  // 👣 The hunter creeps toward you... and if he reaches you: ROAR, CHOMP.
-  if (hunter.loose) {
-    moveHunter(seconds);
-    if (Math.hypot(hunter.x - player.x, hunter.y - player.y) < 0.45) {
-      hunter.caughtYou = true;
-      hunter.loose = false;
-      jack.state = "popped";
-      jack.popTime = performance.now() - screamTime * 1000;   // skip straight to the ROAR
-      bgMusic.gain.setTargetAtTime(0, audio.currentTime, 0.1);
-    }
-  }
+  hunterTurn(seconds);
 
   // 🔄 WINDING THE JACK-IN-THE-BOX (hold E, or hold the button)
   const winding = keysDown["e"] || grabButton.touchId !== null;
@@ -668,15 +912,15 @@ function update(seconds) {
 const fieldOfView = 0.66;   // how wide you can see (bigger = more fish-eye)
 const columnWidth = 2;      // draw every 2 pixels — faster, and looks old-school
 
-function castRay(rayAngleX, rayAngleY) {
+function castRay(rayAngleX, rayAngleY, fromX = player.x, fromY = player.y) {
   // Which square are we in, and which way is the ray going?
-  let col = Math.floor(player.x), row = Math.floor(player.y);
+  let col = Math.floor(fromX), row = Math.floor(fromY);
   const stepCol = rayAngleX < 0 ? -1 : 1;
   const stepRow = rayAngleY < 0 ? -1 : 1;
   // How far the ray travels to cross one whole square, sideways or up/down:
   const crossX = Math.abs(1 / rayAngleX), crossY = Math.abs(1 / rayAngleY);
-  let nextX = (rayAngleX < 0 ? player.x - col : col + 1 - player.x) * crossX;
-  let nextY = (rayAngleY < 0 ? player.y - row : row + 1 - player.y) * crossY;
+  let nextX = (rayAngleX < 0 ? fromX - col : col + 1 - fromX) * crossX;
+  let nextY = (rayAngleY < 0 ? fromY - row : row + 1 - fromY) * crossY;
   let hitSide = 0;
   // Hop from square to square until we bump into something.
   for (let hops = 0; hops < 64; hops++) {
@@ -686,7 +930,7 @@ function castRay(rayAngleX, rayAngleY) {
     if (thing !== 0) {
       const distance = hitSide === 0 ? nextX - crossX : nextY - crossY;
       // Where on the wall did we hit? (0 = left edge, 1 = right edge)
-      let spot = hitSide === 0 ? player.y + distance * rayAngleY : player.x + distance * rayAngleX;
+      let spot = hitSide === 0 ? fromY + distance * rayAngleY : fromX + distance * rayAngleX;
       spot -= Math.floor(spot);
       // The floor square the ray was in just before it hit the wall:
       const floorX = hitSide === 0 ? col - stepCol : col;
@@ -981,6 +1225,56 @@ function drawHunterArms(c, shoulderX, shoulderY, floorY, s, phase) {
   }
 }
 
+// 👣 DRAW THE HUNTER from any point of view: your eyes, OR a TV camera!
+// "view" holds everything about the camera: where it is, which way it looks,
+// how big the picture is, and how far away each wall is (to hide him behind).
+// Returns true if he's actually showing (not hidden behind a wall).
+function drawHunterInView(c, view) {
+  if (!hunter.loose) return false;
+  const { w, h, horizon, lookX, lookY, sideX, sideY, wallDistances, columnWidth, now } = view;
+  const flip = 1 / (sideX * lookY - lookX * sideY);
+  const dx = hunter.x - view.fromX, dy = hunter.y - view.fromY;
+  const across = flip * (lookY * dx - lookX * dy);
+  const ahead = flip * (-sideY * dx + sideX * dy);
+  if (ahead < 0.2) return false;                    // behind the camera
+  const screenX = (w / 2) * (1 + across / ahead);
+  const wallSize = h / ahead;                       // far = small, like the walls
+  const floorY = horizon + wallSize / 2;            // where the floor is under him
+  const sway = Math.sin(now / 400) * wallSize * 0.05;
+
+  // Is any part of him NOT hidden behind a wall?
+  let showing = false;
+  const firstCol = Math.max(0, Math.floor((screenX - wallSize * 0.5) / columnWidth));
+  const lastCol = Math.min(wallDistances.length - 1, Math.floor((screenX + wallSize * 0.5) / columnWidth));
+  for (let col = firstCol; col <= lastCol; col++) if (ahead < wallDistances[col]) showing = true;
+  if (!showing) return false;
+
+  // Draw him on a hidden canvas first (so his neck doesn't show through
+  // his head when we fade him)...
+  if (hunterCanvas.width !== w || hunterCanvas.height !== h) {
+    hunterCanvas.width = w; hunterCanvas.height = h;
+  }
+  const hc = hunterCanvas.getContext("2d");
+  hc.clearRect(0, 0, w, h);
+  const headY = horizon - wallSize * 0.15;
+  const shoulderY = floorY - (floorY - headY) * 0.45;   // arms come out of his neck
+  const pullPhase = now / 1000 * hunterSpeed * 3.5;     // faster walker = faster pulling
+  drawHunterArms(hc, screenX + sway * 0.5, shoulderY, floorY, wallSize * 0.35, pullPhase);
+  drawCreature(hc, screenX, floorY, screenX + sway, headY, wallSize * 0.35, 1.3);
+  c.save();
+  // ...then fade him into the dark if he's far away (fadeReach = how far you can see)...
+  c.globalAlpha = Math.max(0.05, Math.min(1, 1.3 - ahead / view.fadeReach));
+  // ...and walls in front of him hide him (the "clip" trick).
+  c.beginPath();
+  wallDistances.forEach((wallDistance, col) => {
+    if (ahead < wallDistance) c.rect(col * columnWidth, 0, columnWidth + 0.5, h);
+  });
+  c.clip();
+  c.drawImage(hunterCanvas, 0, 0);
+  c.restore();
+  return true;
+}
+
 // The box in your hands (and HIM, if he's popped).
 function drawHeldJack(w, h, now) {
   const size = Math.min(w, h) * 0.3;          // how big HE is
@@ -1047,6 +1341,10 @@ function drawHeldJack(w, h, now) {
 // ---------------------------------------------------------------------
 function draw(now) {
   const w = canvas.width, h = canvas.height;
+  // 📺 In the TV room? Then that's all we draw.
+  if (inTvRoom) { drawTvRoom(w, h, now); return; }
+  // How bright the TV light through the door window is this frame (it flickers).
+  tvFlicker = 120 + Math.random() * 80;
   // Your view bobs up and down a little while you walk, like real footsteps.
   // Looking up moves the horizon DOWN the screen (so you see more ceiling).
   const horizon = h / 2 + lookUpDown + Math.sin(walkTime * 9) * 6;
@@ -1085,6 +1383,11 @@ function draw(now) {
       const inDoorway = ray.spot > 0.25 && ray.spot < 0.75;
       shade = inDoorway ? 40 : 255;
       brightness = Math.max(brightness, 0.35);   // the exit glows a little
+    } else if (ray.thing === 3) {
+      // 📺 THE TV ROOM DOOR: a dark door with a light frame around it.
+      const frame = ray.spot < 0.15 || ray.spot > 0.85;
+      shade = frame ? 200 : 90;
+      brightness = Math.max(brightness, 0.3);
     } else {
       // Plain wall: gray, with dark cracks between the stone blocks.
       const crack = ray.spot < 0.04 || ray.spot > 0.96 || Math.abs(ray.spot - 0.5) < 0.02;
@@ -1095,6 +1398,13 @@ function draw(now) {
     const wallTop = horizon - wallHeight / 2;
     ctx.fillStyle = `rgb(${gray},${gray},${gray})`;
     ctx.fillRect(x, wallTop, columnWidth, wallHeight);
+
+    // 📺 A little window in the TV room door, flickering with TV light.
+    if (ray.thing === 3 && ray.spot > 0.3 && ray.spot < 0.7) {
+      const glow = Math.floor(tvFlicker * Math.max(0.4, brightness / flashlightPower));
+      ctx.fillStyle = `rgb(${glow},${glow},${glow})`;
+      ctx.fillRect(x, wallTop + wallHeight * 0.2, columnWidth, wallHeight * 0.2);
+    }
 
     // 🖋️ Paint the ink arrow on top (almost black, like old ink).
     const inkBlobs = arrowOnWall(ray);
@@ -1155,42 +1465,11 @@ function draw(now) {
     }
   }
 
-  // 👣 THE HUNTER, creeping through the maze.
-  if (hunter.loose) {
-    const flip = 1 / (sideX * lookY - lookX * sideY);
-    const dx = hunter.x - player.x, dy = hunter.y - player.y;
-    const across = flip * (lookY * dx - lookX * dy);
-    const ahead = flip * (-sideY * dx + sideX * dy);
-    if (ahead > 0.2) {
-      const screenX = (w / 2) * (1 + across / ahead);
-      const wallSize = h / ahead;                       // far = small, like the walls
-      const floorY = horizon + wallSize / 2;            // where the floor is under him
-      const sway = Math.sin(now / 400) * wallSize * 0.05;
-      // Draw him on a hidden canvas first (so his neck doesn't show
-      // through his head when we fade him)...
-      if (hunterCanvas.width !== w || hunterCanvas.height !== h) {
-        hunterCanvas.width = w; hunterCanvas.height = h;
-      }
-      const hc = hunterCanvas.getContext("2d");
-      hc.clearRect(0, 0, w, h);
-      const headY = horizon - wallSize * 0.15;
-      const shoulderY = floorY - (floorY - headY) * 0.45;   // arms come out of his neck
-      const pullPhase = now / 1000 * hunterSpeed * 3.5;     // faster walker = faster pulling
-      drawHunterArms(hc, screenX + sway * 0.5, shoulderY, floorY, wallSize * 0.35, pullPhase);
-      drawCreature(hc, screenX, floorY, screenX + sway, headY, wallSize * 0.35, 1.3);
-      ctx.save();
-      // ...then fade the whole picture into the dark at the edge of your flashlight...
-      ctx.globalAlpha = Math.max(0.05, Math.min(1, 1.3 - ahead / lightReach));
-      // ...and walls in front of him hide him (same "clip" trick as the box).
-      ctx.beginPath();
-      wallDistances.forEach((wallDistance, col) => {
-        if (ahead < wallDistance) ctx.rect(col * columnWidth, 0, columnWidth + 0.5, h);
-      });
-      ctx.clip();
-      ctx.drawImage(hunterCanvas, 0, 0);
-      ctx.restore();
-    }
-  }
+  // 👣 THE HUNTER, creeping through the maze. (Fades out at the edge of your flashlight.)
+  drawHunterInView(ctx, {
+    w, h, horizon, fromX: player.x, fromY: player.y, lookX, lookY, sideX, sideY,
+    wallDistances, columnWidth, fadeReach: lightReach, now,
+  });
 
   // ✋ The box in your hands (and maybe... HIM).
   if (jack.state !== "floor" && jack.state !== "dud") drawHeldJack(w, h, now);
