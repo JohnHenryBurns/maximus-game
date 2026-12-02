@@ -44,6 +44,9 @@ const cactusHealth  = 3;     // how many pecks to knock one over
 const pokeDamage    = 10;    // how much a cactus poke hurts
 const buffHealth    = 40;    // 💪 how many hits to knock over a BUFF cactus
 const buffChance    = 0.25;  // 💪 how often a cactus is buff (0.25 = 1 in 4)
+const bossWave      = 8;     // 👑 which wave the GIANT cactus shows up in (after 7 waves)
+const bossHealth    = 100;   // 👑 how many hits to knock HIM over
+const summonEvery   = 5;     // 👑 seconds between summoning little cactuses
 const firstShotWait = 0.5;   // 🔫 seconds between shots at the start (0.5 = 2 shots a second)
 const fastestShot   = 0.05;  // 🔫 the fastest it can ever get (0.05 = 20 shots a second!)
 
@@ -74,26 +77,59 @@ let waveNumber = 0;
 let nextWaveAt = 500;     // walk past this spot and the next wave starts
 let fightingWave = false; // while true, the screen stops scrolling
 
+// 🌵 ALL THE KINDS OF CACTUS, in one table:
+//   size   = how big (1 = normal)        health = how many hits to knock over
+//   speed  = how fast it walks (1 = normal)   push = how far hits knock it back
+//   damage = how hard it pokes (1 = normal)   reach = how much farther it can poke
+const cactusKinds = {
+  normal: { size: 1,   health: cactusHealth, speed: 1,    push: 1,    damage: 1,   reach: 0 },
+  buff:   { size: 1.4, health: buffHealth,   speed: 0.7,  push: 0.25, damage: 2,   reach: 10 },
+  boss:   { size: 2.6, health: bossHealth,   speed: 0.45, push: 0,    damage: 3,   reach: 70 },
+  little: { size: 0.6, health: 1,            speed: 1.4,  push: 1.5,  damage: 0.5, reach: -15 },
+};
+
+function makeCactus(kind, x, y) {
+  const stats = cactusKinds[kind];
+  cactuses.push({
+    kind, stats, x, y,
+    buff: kind === "buff" || kind === "boss",   // buff AND boss get the muscles 💪
+    size: stats.size,
+    health: stats.health,
+    maxHealth: stats.health,
+    state: "walk",      // walk, windup (leaning back), poke, hurt, dead
+    timer: 0,
+    flash: 0,           // flashes white when hit
+    cooldown: 1 + Math.random(),
+    summonTimer: 4,     // (only the boss uses this)
+    deadTime: 0,
+  });
+}
+
+let bossCactus = null;     // the GIANT cactus, when he's here
+let bannerText = "", bannerTimer = 0;   // big messages across the screen
+let screenShake = 0;
+
 function startWave() {
   waveNumber++;
   fightingWave = true;
+  const randomLane = () => groundTop + 20 + Math.random() * (groundBottom - groundTop - 40);
+
+  // 👑 BOSS WAVE! Just him... (and whoever he summons).
+  if (waveNumber === bossWave) {
+    makeCactus("boss", cameraX + viewWidth + 120, (groundTop + groundBottom) / 2);
+    bossCactus = cactuses[cactuses.length - 1];
+    bannerText = "⚠️ GIANT CACTUS ⚠️";
+    bannerTimer = 3;
+    soundBossRoar();
+    return;
+  }
+
   const howMany = 1 + waveNumber;           // each wave has one more cactus
   for (let i = 0; i < howMany; i++) {
     const fromRight = i % 2 === 0 || waveNumber < 2;
     // 💪 Some are BUFF (but not in the very first wave — that'd be mean).
-    const buff = waveNumber >= 2 && Math.random() < buffChance;
-    cactuses.push({
-      x: fromRight ? cameraX + viewWidth + 60 + i * 50 : cameraX - 60 - i * 50,
-      y: groundTop + 20 + Math.random() * (groundBottom - groundTop - 40),
-      buff,
-      size: buff ? 1.4 : 1,                // buff ones are bigger
-      health: buff ? buffHealth : cactusHealth,
-      maxHealth: buff ? buffHealth : cactusHealth,
-      state: "walk",      // walk, windup (leaning back), poke, hurt, dead
-      timer: 0,
-      cooldown: 1 + Math.random(),
-      deadTime: 0,
-    });
+    const kind = waveNumber >= 2 && Math.random() < buffChance ? "buff" : "normal";
+    makeCactus(kind, fromRight ? cameraX + viewWidth + 60 + i * 50 : cameraX - 60 - i * 50, randomLane());
   }
 }
 
@@ -136,6 +172,8 @@ const soundBok   = () => { beep(500, 700, 0.07, "square", 0.08); setTimeout(() =
 const soundOuch  = () => beep(300, 120, 0.25, "sawtooth", 0.12); // poked!
 const soundPoof  = () => beep(200, 60, 0.3, "triangle", 0.2);    // cactus falls over
 const soundPew   = () => beep(1400, 300, 0.1, "square", 0.05);   // PEW!
+const soundBossRoar = () => { beep(90, 50, 1.2, "sawtooth", 0.25); beep(140, 70, 1.0, "square", 0.1); };  // RRRROOOAAR
+const soundSummon = () => { beep(300, 900, 0.3, "triangle", 0.15); setTimeout(() => beep(400, 1200, 0.3, "triangle", 0.15), 120); };  // bwoop bwoop!
 
 function startGame() {
   if (started) return;
@@ -226,7 +264,8 @@ function peck() {
     if (cactus.state === "dead") continue;
     const dx = (cactus.x - chicken.x) * chicken.facing;   // how far IN FRONT of the chicken
     const dy = Math.abs(cactus.y - chicken.y);
-    if (dx > 0 && dx < peckReach && dy < 35) hurtCactus(cactus, chicken.facing, 40);
+    const wide = (cactus.size - 1) * 30;   // bigger cactuses are easier to reach
+    if (dx > -wide && dx < peckReach + wide && dy < 35 + wide * 0.5) hurtCactus(cactus, chicken.facing, 40);
   }
 }
 
@@ -234,17 +273,41 @@ function peck() {
 // direction = which way to knock it back. push = how far.
 function hurtCactus(cactus, direction, push) {
   cactus.health--;
-  if (cactus.buff) push *= 0.25;                   // buff ones are too heavy to push far
-  cactus.x += direction * push;                    // knocked back!
-  cactus.state = "hurt";
-  cactus.timer = 0.3;
-  puff(cactus.x, cactus.y - 60, "spike", 4);
+  cactus.x += direction * push * cactus.stats.push;   // knocked back! (heavy ones, less)
+  cactus.flash = 0.15;
+  // Little hits "stun" normal cactuses for a moment. But NOT the boss —
+  // otherwise a fast pistol would keep him stunned forever and he'd never poke!
+  if (cactus.kind !== "boss") { cactus.state = "hurt"; cactus.timer = 0.3; }
+  puff(cactus.x, cactus.y - 60 * cactus.size, "spike", 4);
   if (cactus.health <= 0) {
     cactus.state = "dead";
     cactus.deadTime = 0;
     smashed++;            // ...and that makes your pistol faster!
     soundPoof();
+    if (cactus.kind === "boss") {
+      // 🏆 YOU BEAT THE GIANT CACTUS!
+      bossCactus = null;
+      bannerText = "🏆 YOU BEAT THE GIANT CACTUS! 🏆";
+      bannerTimer = 5;
+      screenShake = 0.8;
+      puff(cactus.x, cactus.y - 100, "dust", 40);
+      // His little helpers all fall over too.
+      for (const other of cactuses) {
+        if (other.kind === "little" && other.state !== "dead") { other.state = "dead"; other.deadTime = 0; }
+      }
+    }
   }
+}
+
+// 👑 The boss summons little cactuses: they pop up out of the sand next to him!
+function summonLittleCactuses(boss) {
+  for (const side of [-1, 1]) {
+    const x = boss.x + side * 110;
+    const y = Math.max(groundTop, Math.min(groundBottom, boss.y + side * 50));
+    makeCactus("little", x, y);
+    puff(x, y, "dust", 10);
+  }
+  soundSummon();
 }
 
 // ---------------------------------------------------------------------
@@ -303,16 +366,24 @@ function update(seconds) {
   // Move the cactuses.
   for (const cactus of cactuses) {
     cactus.timer -= seconds;
+    cactus.flash -= seconds;
     if (cactus.state === "dead") { cactus.deadTime += seconds; continue; }
     if (cactus.state === "hurt" && cactus.timer <= 0) cactus.state = "walk";
 
+    // 👑 The boss summons little helpers every few seconds.
+    if (cactus.kind === "boss") {
+      cactus.summonTimer -= seconds;
+      if (cactus.summonTimer <= 0) { summonLittleCactuses(cactus); cactus.summonTimer = summonEvery; }
+    }
+
     const dx = chicken.x - cactus.x, dy = chicken.y - cactus.y;
-    const closeEnough = Math.abs(dx) < 70 && Math.abs(dy) < 25;
+    const reach = cactus.stats.reach;
+    const closeEnough = Math.abs(dx) < 70 + reach && Math.abs(dy) < 25 + reach * 0.3;
 
     if (cactus.state === "walk") {
       // Walk toward the chicken (stop a little bit away from it).
-      const speed = cactus.buff ? cactusSpeed * 0.7 : cactusSpeed;   // buff ones are slower
-      if (Math.abs(dx) > 55) cactus.x += Math.sign(dx) * speed * seconds;
+      const speed = cactusSpeed * cactus.stats.speed;
+      if (Math.abs(dx) > 55 + reach) cactus.x += Math.sign(dx) * speed * seconds;
       if (Math.abs(dy) > 5) cactus.y += Math.sign(dy) * speed * 0.6 * seconds;
       cactus.cooldown -= seconds;
       if (closeEnough && cactus.cooldown <= 0) { cactus.state = "windup"; cactus.timer = 0.45; }
@@ -321,7 +392,8 @@ function update(seconds) {
       cactus.state = "poke";
       cactus.timer = 0.25;
       if (closeEnough && chicken.hurtTimer <= 0) {
-        chicken.health -= cactus.buff ? pokeDamage * 2 : pokeDamage;   // buff pokes hurt double!
+        chicken.health -= pokeDamage * cactus.stats.damage;   // buff = double, boss = TRIPLE
+        if (cactus.kind === "boss") screenShake = 0.4;         // the whole screen shakes!
         chicken.hurtTimer = 0.6;
         chicken.x += Math.sign(dx) * 50;     // knocked back
         soundOuch();
@@ -351,8 +423,8 @@ function update(seconds) {
     const pathLeft = Math.min(startX, bullet.x) - 25, pathRight = Math.max(startX, bullet.x) + 25;
     for (const cactus of cactuses) {
       if (cactus.state === "dead" || bullet.life <= 0) continue;
-      const wide = cactus.buff ? 12 : 0;   // buff cactuses are a bigger target
-      if (cactus.x > pathLeft - wide && cactus.x < pathRight + wide && Math.abs(cactus.y - bullet.y) < 30) {
+      const wide = (cactus.size - 1) * 30;   // bigger cactuses are bigger targets
+      if (cactus.x > pathLeft - wide && cactus.x < pathRight + wide && Math.abs(cactus.y - bullet.y) < 30 + wide * 0.5) {
         hurtCactus(cactus, Math.sign(bullet.speed), 15);
         bullet.life = 0;                 // the bullet is used up
       }
@@ -374,6 +446,9 @@ function update(seconds) {
     fightingWave = false;
     nextWaveAt = chicken.x + 700;
   }
+
+  bannerTimer -= seconds;
+  screenShake -= seconds;
 
   // Particles fly and fall.
   for (const p of particles) {
@@ -546,7 +621,7 @@ function drawCactus(cactus, time) {
   const x = cactus.x - cameraX, y = cactus.y;
   drawShadow(x, y, 30);
   // 💪 Buff cactuses get a health bar over their head, so you can see the 10 hits.
-  if (cactus.buff && cactus.state !== "dead") {
+  if (cactus.kind === "buff" && cactus.state !== "dead") {
     const barTop = y - 110 * cactus.size - 25;
     ctx.fillStyle = "rgba(0,0,0,0.5)";
     ctx.fillRect(x - 32, barTop, 64, 9);
@@ -563,7 +638,7 @@ function drawCactus(cactus, time) {
   if (cactus.state === "poke") lean = 0.35;
   if (cactus.state === "dead") lean = Math.min(1.5, cactus.deadTime * 4);
   ctx.rotate(lean);
-  const flash = cactus.state === "hurt" && Math.floor(time / 50) % 2 === 0;
+  const flash = (cactus.state === "hurt" || cactus.flash > 0) && Math.floor(time / 50) % 2 === 0;
   const green = flash ? "#ffffff" : "#3fa34d", dark = "#24703a";
 
   // Arms (an L shape on each side).
@@ -619,6 +694,24 @@ function drawCactus(cactus, time) {
     ctx.lineTo(sx + Math.sign(sx) * 8, sy - 3);
     ctx.stroke();
   }
+  // 👑 The boss wears a golden crown.
+  if (cactus.kind === "boss") {
+    ctx.fillStyle = "#ffd60a";
+    ctx.strokeStyle = "#b8860b";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-22, -108);
+    ctx.lineTo(-22, -128); ctx.lineTo(-11, -117);
+    ctx.lineTo(0, -132);   ctx.lineTo(11, -117);
+    ctx.lineTo(22, -128);  ctx.lineTo(22, -108);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#e0262b";               // a red jewel
+    ctx.beginPath();
+    ctx.arc(0, -116, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
   // Angry face.
   ctx.fillStyle = "#fff";
   ctx.beginPath(); ctx.arc(-6, -80, 6, 0, Math.PI * 2); ctx.arc(10, -80, 6, 0, Math.PI * 2); ctx.fill();
@@ -665,6 +758,34 @@ function drawParticles() {
   }
 }
 
+// 👑 The boss's big health bar across the top of the screen.
+function drawBossBar() {
+  if (!bossCactus) return;
+  const barWidth = Math.min(500, viewWidth - 80), left = (viewWidth - barWidth) / 2;
+  ctx.fillStyle = "rgba(0,0,0,0.5)";
+  ctx.fillRect(left, 92, barWidth, 22);
+  ctx.fillStyle = "#ff3b30";
+  ctx.fillRect(left + 3, 95, (barWidth - 6) * bossCactus.health / bossCactus.maxHealth, 16);
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 16px sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(`👑 GIANT CACTUS  ${bossCactus.health} / ${bossCactus.maxHealth}`, viewWidth / 2, 109);
+}
+
+// A big message across the middle of the screen (like "GIANT CACTUS" or "YOU WIN").
+function drawBanner() {
+  if (bannerTimer <= 0) return;
+  ctx.textAlign = "center";
+  ctx.font = `bold ${Math.min(56, viewWidth / 14)}px sans-serif`;
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = "#000";
+  ctx.fillStyle = bannerText.includes("WIN") || bannerText.includes("BEAT") ? "#ffd60a" : "#ff3b30";
+  ctx.globalAlpha = Math.min(1, bannerTimer);
+  ctx.strokeText(bannerText, viewWidth / 2, 240);
+  ctx.fillText(bannerText, viewWidth / 2, 240);
+  ctx.globalAlpha = 1;
+}
+
 function drawHud(time) {
   // Health bar.
   ctx.fillStyle = "rgba(0,0,0,0.4)";
@@ -687,6 +808,8 @@ function drawHud(time) {
   ctx.textAlign = "right";
   ctx.font = "bold 22px sans-serif";
   ctx.fillText("🌵 smashed: " + smashed, viewWidth - 20, 42);
+  ctx.font = "bold 16px sans-serif";
+  ctx.fillText(waveNumber >= bossWave ? `wave ${waveNumber}` : `wave ${waveNumber} of ${bossWave - 1} until the boss`, viewWidth - 20, 66);
   // "GO!" arrow when the wave is cleared.
   if (started && !fightingWave && !gameOver && Math.floor(time / 400) % 2 === 0) {
     ctx.textAlign = "center";
@@ -748,6 +871,8 @@ function drawTouchControls() {
 
 function draw(time) {
   ctx.setTransform(scale, 0, 0, scale, 0, 0);   // pretend the screen is 600 tall
+  // 💥 Screen shake: wiggle everything a few pixels in a random direction.
+  if (screenShake > 0) ctx.translate((Math.random() - 0.5) * 20, (Math.random() - 0.5) * 20);
   drawBackground(time);
 
   // Draw everyone from back to front (higher on the screen = farther away),
@@ -760,6 +885,8 @@ function draw(time) {
   drawBullets();
   drawParticles();
   drawHud(time);
+  drawBossBar();
+  drawBanner();
   if (!started) drawBigText("CHICKEN vs CACTUS", "WASD to walk · hold K to shoot · SPACE to peck · click to start");
   if (gameOver) drawBigText("POKED TOO MUCH!", `you smashed ${smashed} cactuses · press R or tap to try again`);
   drawTouchControls();
