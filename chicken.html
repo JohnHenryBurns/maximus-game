@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>CHICKEN vs CACTUS</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+// =====================================================================
+//  CHICKEN vs CACTUS  —  a beat 'em up by Max
+//  (the name is a placeholder — Max gets to pick the real one!)
+// =====================================================================
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+// The game pretends the screen is always 600 tall, then stretches it to fit.
+// That way it looks the same on a big computer and a little phone.
+const viewHeight = 600;
+let scale = 1, viewWidth = 800;
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+  scale = canvas.height / viewHeight;
+  viewWidth = canvas.width / scale;
+}
+window.addEventListener("resize", resize);
+resize();
+
+// ---------------------------------------------------------------------
+//  KNOBS — change these and see what happens!
+// ---------------------------------------------------------------------
+const chickenSpeed  = 230;   // how fast the chicken walks
+const chickenHealth = 100;   // how much poking the chicken can take
+const peckReach     = 85;    // how far the peck reaches
+const cactusSpeed   = 70;    // how fast cactuses walk
+const cactusHealth  = 3;     // how many pecks to knock one over
+const pokeDamage    = 10;    // how much a cactus poke hurts
+const buffHealth    = 10;    // 💪 how many hits to knock over a BUFF cactus
+const buffChance    = 0.25;  // 💪 how often a cactus is buff (0.25 = 1 in 4)
+const firstShotWait = 0.5;   // 🔫 seconds between shots at the start (0.5 = 2 shots a second)
+const fastestShot   = 0.05;  // 🔫 the fastest it can ever get (0.05 = 20 shots a second!)
+
+// The ground is a strip. You can walk "into" the screen (up) and "out" (down).
+const groundTop = 340, groundBottom = 560;
+
+// ---------------------------------------------------------------------
+//  THE CHICKEN 🐔
+// ---------------------------------------------------------------------
+const chicken = {
+  x: 150, y: 460,
+  facing: 1,          // 1 = looking right, -1 = looking left
+  health: chickenHealth,
+  peckTimer: 0,       // counts down while pecking
+  hurtTimer: 0,       // counts down after getting poked (you flash)
+  walkTime: 0,        // for the leg animation
+};
+let cameraX = 0;      // how far the screen has scrolled to the right
+let smashed = 0;      // how many cactuses you've knocked over
+let gameOver = false;
+let started = false;
+
+// ---------------------------------------------------------------------
+//  THE CACTUSES 🌵 and the WAVES they come in
+// ---------------------------------------------------------------------
+let cactuses = [];
+let waveNumber = 0;
+let nextWaveAt = 500;     // walk past this spot and the next wave starts
+let fightingWave = false; // while true, the screen stops scrolling
+
+function startWave() {
+  waveNumber++;
+  fightingWave = true;
+  const howMany = 1 + waveNumber;           // each wave has one more cactus
+  for (let i = 0; i < howMany; i++) {
+    const fromRight = i % 2 === 0 || waveNumber < 2;
+    // 💪 Some are BUFF (but not in the very first wave — that'd be mean).
+    const buff = waveNumber >= 2 && Math.random() < buffChance;
+    cactuses.push({
+      x: fromRight ? cameraX + viewWidth + 60 + i * 50 : cameraX - 60 - i * 50,
+      y: groundTop + 20 + Math.random() * (groundBottom - groundTop - 40),
+      buff,
+      size: buff ? 1.4 : 1,                // buff ones are bigger
+      health: buff ? buffHealth : cactusHealth,
+      maxHealth: buff ? buffHealth : cactusHealth,
+      state: "walk",      // walk, windup (leaning back), poke, hurt, dead
+      timer: 0,
+      cooldown: 1 + Math.random(),
+      deadTime: 0,
+    });
+  }
+}
+
+// ---------------------------------------------------------------------
+//  PARTICLES — feathers, dust puffs, flying spikes. Just for looks!
+// ---------------------------------------------------------------------
+let particles = [];
+function puff(x, y, kind, count) {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x, y, kind,
+      vx: (Math.random() - 0.5) * 300,
+      vy: -Math.random() * 250,
+      life: 0.6 + Math.random() * 0.6,
+      spin: Math.random() * 6,
+    });
+  }
+}
+
+// ---------------------------------------------------------------------
+//  SOUNDS (made from scratch, like in the maze game)
+// ---------------------------------------------------------------------
+let audio = null;
+function beep(freqStart, freqEnd, length, type, volume) {
+  if (!audio) return;
+  const now = audio.currentTime;
+  const osc = audio.createOscillator();
+  const gain = audio.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freqStart, now);
+  osc.frequency.exponentialRampToValueAtTime(freqEnd, now + length);
+  gain.gain.setValueAtTime(volume, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + length);
+  osc.connect(gain).connect(audio.destination);
+  osc.start(now);
+  osc.stop(now + length);
+}
+const soundPeck  = () => beep(900, 500, 0.08, "square", 0.08);   // tik!
+const soundBok   = () => { beep(500, 700, 0.07, "square", 0.08); setTimeout(() => beep(700, 400, 0.12, "square", 0.08), 80); };  // BOK-bok!
+const soundOuch  = () => beep(300, 120, 0.25, "sawtooth", 0.12); // poked!
+const soundPoof  = () => beep(200, 60, 0.3, "triangle", 0.2);    // cactus falls over
+const soundPew   = () => beep(1400, 300, 0.1, "square", 0.05);   // PEW!
+
+function startGame() {
+  if (started) return;
+  started = true;
+  audio = new (window.AudioContext || window.webkitAudioContext)();
+}
+
+// ---------------------------------------------------------------------
+//  CONTROLS: keyboard AND touch
+//  Arrows / WASD = walk.  Space / J = PECK.
+// ---------------------------------------------------------------------
+const keysDown = {};
+window.addEventListener("keydown", e => {
+  const key = e.key.toLowerCase();
+  keysDown[key] = true;
+  startGame();
+  if ((key === " " || key === "j") && !e.repeat) peck();
+  if (key === "r" && gameOver) location.reload();
+});
+window.addEventListener("keyup", e => { keysDown[e.key.toLowerCase()] = false; });
+
+// Touch: left side of the screen = thumb stick. Right side = PECK button.
+const stick = { id: null, startX: 0, startY: 0, x: 0, y: 0 };
+const peckButton = { x: 0, y: 0, radius: 60, id: null };
+const shootButton = { x: 0, y: 0, radius: 60, id: null };
+canvas.addEventListener("touchstart", e => {
+  e.preventDefault();
+  startGame();
+  if (gameOver) { location.reload(); return; }
+  for (const t of e.changedTouches) {
+    const onPeck = Math.hypot(t.clientX - peckButton.x, t.clientY - peckButton.y) < peckButton.radius * 1.2;
+    const onShoot = Math.hypot(t.clientX - shootButton.x, t.clientY - shootButton.y) < shootButton.radius * 1.2;
+    if (onShoot) shootButton.id = t.identifier;            // hold to keep shooting
+    else if (onPeck) { peckButton.id = t.identifier; peck(); }
+    else if (stick.id === null && t.clientX < window.innerWidth * 0.6) {
+      stick.id = t.identifier;
+      stick.startX = stick.x = t.clientX;
+      stick.startY = stick.y = t.clientY;
+    }
+  }
+}, { passive: false });
+canvas.addEventListener("touchmove", e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.identifier === stick.id) { stick.x = t.clientX; stick.y = t.clientY; }
+  }
+}, { passive: false });
+function touchEnd(e) {
+  for (const t of e.changedTouches) {
+    if (t.identifier === stick.id) stick.id = null;
+    if (t.identifier === peckButton.id) peckButton.id = null;
+    if (t.identifier === shootButton.id) shootButton.id = null;
+  }
+}
+canvas.addEventListener("touchend", touchEnd);
+canvas.addEventListener("touchcancel", touchEnd);
+// Hold the mouse button to shoot, too.
+let mouseShooting = false;
+canvas.addEventListener("mousedown", () => { startGame(); mouseShooting = true; });
+window.addEventListener("mouseup", () => { mouseShooting = false; });
+
+// Is the shoot button being held right now? (K, F, mouse, or the phone button)
+function shootHeld() {
+  return keysDown["k"] || keysDown["f"] || mouseShooting || shootButton.id !== null;
+}
+
+function getMove() {
+  let mx = 0, my = 0;
+  if (keysDown["arrowleft"]  || keysDown["a"]) mx -= 1;
+  if (keysDown["arrowright"] || keysDown["d"]) mx += 1;
+  if (keysDown["arrowup"]    || keysDown["w"]) my -= 1;
+  if (keysDown["arrowdown"]  || keysDown["s"]) my += 1;
+  if (stick.id !== null) {
+    const dx = stick.x - stick.startX, dy = stick.y - stick.startY;
+    if (Math.hypot(dx, dy) > 10) { mx = Math.max(-1, Math.min(1, dx / 50)); my = Math.max(-1, Math.min(1, dy / 50)); }
+  }
+  return { mx, my };
+}
+
+// ---------------------------------------------------------------------
+//  🐔💥 THE PECK
+// ---------------------------------------------------------------------
+function peck() {
+  if (gameOver || chicken.peckTimer > 0) return;
+  chicken.peckTimer = 0.25;
+  soundPeck();
+  for (const cactus of cactuses) {
+    if (cactus.state === "dead") continue;
+    const dx = (cactus.x - chicken.x) * chicken.facing;   // how far IN FRONT of the chicken
+    const dy = Math.abs(cactus.y - chicken.y);
+    if (dx > 0 && dx < peckReach && dy < 35) hurtCactus(cactus, chicken.facing, 40);
+  }
+}
+
+// Hurt a cactus (used by BOTH the peck and the pistol — one function, two moves!)
+// direction = which way to knock it back. push = how far.
+function hurtCactus(cactus, direction, push) {
+  cactus.health--;
+  if (cactus.buff) push *= 0.25;                   // buff ones are too heavy to push far
+  cactus.x += direction * push;                    // knocked back!
+  cactus.state = "hurt";
+  cactus.timer = 0.3;
+  puff(cactus.x, cactus.y - 60, "spike", 4);
+  if (cactus.health <= 0) {
+    cactus.state = "dead";
+    cactus.deadTime = 0;
+    smashed++;            // ...and that makes your pistol faster!
+    soundPoof();
+  }
+}
+
+// ---------------------------------------------------------------------
+//  🔫 THE PISTOL
+//  Every cactus you smash makes it shoot FASTER.
+// ---------------------------------------------------------------------
+let bullets = [];
+let shootCooldown = 0;    // counts down; you can shoot again when it hits 0
+let muzzleFlash = 0;      // the little bang of light at the end of the pistol
+
+// How long to wait between shots. Starts at 0.5 seconds (2 shots a second).
+// Every smash multiplies it by 0.9, so it gets 10% shorter each time!
+// (But never shorter than the fastest setting.)
+function timeBetweenShots() {
+  return Math.max(fastestShot, firstShotWait * Math.pow(0.9, smashed));
+}
+
+function shoot() {
+  shootCooldown = timeBetweenShots();
+  muzzleFlash = 0.06;
+  bullets.push({
+    x: chicken.x + chicken.facing * 60,
+    y: chicken.y,                        // bullets fly along the ground lane you're in
+    height: 55,                          // how high off the ground (where the pistol is)
+    speed: chicken.facing * 900,
+    life: 1,
+  });
+  soundPew();
+}
+
+// ---------------------------------------------------------------------
+//  UPDATE — move everything. Runs every frame.
+// ---------------------------------------------------------------------
+function update(seconds) {
+  if (!started || gameOver) return;
+
+  // Move the chicken.
+  const { mx, my } = getMove();
+  chicken.x += mx * chickenSpeed * seconds;
+  chicken.y += my * chickenSpeed * 0.7 * seconds;
+  chicken.y = Math.max(groundTop, Math.min(groundBottom, chicken.y));
+  if (mx !== 0) chicken.facing = Math.sign(mx);
+  if (mx !== 0 || my !== 0) chicken.walkTime += seconds;
+  chicken.peckTimer = Math.max(0, chicken.peckTimer - seconds);
+  chicken.hurtTimer = Math.max(0, chicken.hurtTimer - seconds);
+
+  // The chicken can't walk off the left of the screen. During a wave,
+  // it can't walk off the right either. (Finish the fight first!)
+  chicken.x = Math.max(cameraX + 30, chicken.x);
+  if (fightingWave) chicken.x = Math.min(cameraX + viewWidth - 30, chicken.x);
+
+  // The camera follows the chicken to the right (but never goes back left).
+  if (!fightingWave) cameraX = Math.max(cameraX, chicken.x - viewWidth * 0.4);
+  if (!fightingWave && chicken.x > nextWaveAt) startWave();
+
+  // Move the cactuses.
+  for (const cactus of cactuses) {
+    cactus.timer -= seconds;
+    if (cactus.state === "dead") { cactus.deadTime += seconds; continue; }
+    if (cactus.state === "hurt" && cactus.timer <= 0) cactus.state = "walk";
+
+    const dx = chicken.x - cactus.x, dy = chicken.y - cactus.y;
+    const closeEnough = Math.abs(dx) < 70 && Math.abs(dy) < 25;
+
+    if (cactus.state === "walk") {
+      // Walk toward the chicken (stop a little bit away from it).
+      const speed = cactus.buff ? cactusSpeed * 0.7 : cactusSpeed;   // buff ones are slower
+      if (Math.abs(dx) > 55) cactus.x += Math.sign(dx) * speed * seconds;
+      if (Math.abs(dy) > 5) cactus.y += Math.sign(dy) * speed * 0.6 * seconds;
+      cactus.cooldown -= seconds;
+      if (closeEnough && cactus.cooldown <= 0) { cactus.state = "windup"; cactus.timer = 0.45; }
+    } else if (cactus.state === "windup" && cactus.timer <= 0) {
+      // 🌵 POKE! If the chicken is still close, OUCH.
+      cactus.state = "poke";
+      cactus.timer = 0.25;
+      if (closeEnough && chicken.hurtTimer <= 0) {
+        chicken.health -= cactus.buff ? pokeDamage * 2 : pokeDamage;   // buff pokes hurt double!
+        chicken.hurtTimer = 0.6;
+        chicken.x += Math.sign(dx) * 50;     // knocked back
+        soundOuch();
+        soundBok();
+        puff(chicken.x, chicken.y - 50, "feather", 8);
+        if (chicken.health <= 0) { chicken.health = 0; gameOver = true; }
+      }
+    } else if (cactus.state === "poke" && cactus.timer <= 0) {
+      cactus.state = "walk";
+      cactus.cooldown = 1 + Math.random() * 1.2;
+    }
+  }
+
+  // 🔫 Shooting: hold the button and it fires as fast as your pistol allows.
+  shootCooldown -= seconds;
+  muzzleFlash -= seconds;
+  if (shootHeld() && shootCooldown <= 0) shoot();
+
+  // Bullets fly. If one touches a cactus (in the same lane), it hits!
+  for (const bullet of bullets) {
+    const startX = bullet.x;
+    bullet.x += bullet.speed * seconds;
+    bullet.life -= seconds;
+    // Check the WHOLE path the bullet flew this frame (from startX to bullet.x),
+    // not just where it ended up. Otherwise a fast bullet could jump right
+    // over a skinny cactus between frames! (That bug is called "tunneling".)
+    const pathLeft = Math.min(startX, bullet.x) - 25, pathRight = Math.max(startX, bullet.x) + 25;
+    for (const cactus of cactuses) {
+      if (cactus.state === "dead" || bullet.life <= 0) continue;
+      const wide = cactus.buff ? 12 : 0;   // buff cactuses are a bigger target
+      if (cactus.x > pathLeft - wide && cactus.x < pathRight + wide && Math.abs(cactus.y - bullet.y) < 30) {
+        hurtCactus(cactus, Math.sign(bullet.speed), 15);
+        bullet.life = 0;                 // the bullet is used up
+      }
+    }
+  }
+  bullets = bullets.filter(b => b.life > 0);
+
+  // Knocked-over cactuses disappear after a moment, in a puff of dust.
+  for (const cactus of cactuses) {
+    if (cactus.state === "dead" && cactus.deadTime > 0.7 && !cactus.poofed) {
+      cactus.poofed = true;
+      puff(cactus.x, cactus.y - 20, "dust", 12);
+    }
+  }
+  cactuses = cactuses.filter(c => !(c.state === "dead" && c.deadTime > 0.8));
+
+  // Wave cleared? Open the way forward!
+  if (fightingWave && cactuses.length === 0) {
+    fightingWave = false;
+    nextWaveAt = chicken.x + 700;
+  }
+
+  // Particles fly and fall.
+  for (const p of particles) {
+    p.x += p.vx * seconds;
+    p.y += p.vy * seconds;
+    p.vy += 500 * seconds;    // gravity
+    p.life -= seconds;
+    p.spin += seconds * 5;
+  }
+  particles = particles.filter(p => p.life > 0);
+}
+
+// ---------------------------------------------------------------------
+//  DRAWING 🎨
+// ---------------------------------------------------------------------
+function drawBackground(time) {
+  // Hot desert sky.
+  const sky = ctx.createLinearGradient(0, 0, 0, groundTop);
+  sky.addColorStop(0, "#ffb347");
+  sky.addColorStop(1, "#ffe29a");
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, viewWidth, groundTop);
+  // The sun.
+  ctx.fillStyle = "#fff6c2";
+  ctx.beginPath();
+  ctx.arc(viewWidth * 0.8, 90, 50, 0, Math.PI * 2);
+  ctx.fill();
+  // Far-away mountains. They scroll SLOWER than the ground, so they
+  // look far away. (That trick is called "parallax".)
+  ctx.fillStyle = "#d9895b";
+  const mountainScroll = cameraX * 0.3;
+  for (let i = -1; i < viewWidth / 200 + 2; i++) {
+    const baseX = Math.floor(mountainScroll / 200) * 200 + i * 200 - mountainScroll;
+    const height = 80 + ((Math.floor(mountainScroll / 200) + i) * 37 % 5) * 25;
+    ctx.beginPath();
+    ctx.moveTo(baseX - 40, groundTop);
+    ctx.lineTo(baseX + 100, groundTop - height);
+    ctx.lineTo(baseX + 240, groundTop);
+    ctx.fill();
+  }
+  // The sandy ground.
+  ctx.fillStyle = "#e8c07a";
+  ctx.fillRect(0, groundTop - 20, viewWidth, viewHeight - groundTop + 20);
+  // Little pebbles, so you can see the ground moving.
+  ctx.fillStyle = "#c99c55";
+  for (let i = 0; i < 30; i++) {
+    const worldX = Math.floor(cameraX / 80) * 80 + i * 80 + (i * 53 % 40);
+    const y = groundTop + ((i * 97) % (viewHeight - groundTop));
+    ctx.fillRect(worldX - cameraX, y, 6, 3);
+  }
+}
+
+function drawShadow(x, y, width) {
+  ctx.fillStyle = "rgba(0,0,0,0.2)";
+  ctx.beginPath();
+  ctx.ellipse(x, y, width, width * 0.25, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// 🐔 THE CHICKEN. (x, y) = where its feet touch the ground.
+function drawChicken(x, y, time) {
+  drawShadow(x, y, 35);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(chicken.facing, 1);             // flip to face left or right
+  if (chicken.hurtTimer > 0 && Math.floor(time / 60) % 2 === 0) ctx.globalAlpha = 0.4;  // flash when hurt
+  const step = Math.sin(chicken.walkTime * 14);
+  const peckPush = chicken.peckTimer > 0 ? 22 : 0;   // the head shoots forward when pecking
+
+  // Legs (orange sticks that swing when walking).
+  ctx.strokeStyle = "#f08a00";
+  ctx.lineWidth = 5;
+  ctx.lineCap = "round";
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(side * 8, -30);
+    ctx.lineTo(side * 8 + step * side * 10, 0);
+    ctx.lineTo(side * 8 + step * side * 10 + 10, 0);
+    ctx.stroke();
+  }
+  // Tail feathers.
+  ctx.fillStyle = "#f2f2f2";
+  ctx.beginPath();
+  ctx.moveTo(-30, -60);
+  ctx.lineTo(-52, -85);
+  ctx.lineTo(-44, -55);
+  ctx.lineTo(-56, -62);
+  ctx.lineTo(-34, -40);
+  ctx.fill();
+  // Body: a big white oval.
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "#bbb";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(0, -52, 38, 28, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Wing (flaps up when pecking).
+  ctx.fillStyle = "#eaeaea";
+  ctx.beginPath();
+  ctx.ellipse(-5, -52, 20, 12, chicken.peckTimer > 0 ? -0.8 : 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // 🔫 The pistol, held out in front under the wing.
+  ctx.fillStyle = "#555";
+  ctx.strokeStyle = "#222";
+  ctx.lineWidth = 2;
+  ctx.fillRect(22, -63, 38, 11);           // the barrel
+  ctx.strokeRect(22, -63, 38, 11);
+  ctx.save();
+  ctx.translate(26, -54);
+  ctx.rotate(0.3);
+  ctx.fillRect(0, 0, 10, 18);              // the handle
+  ctx.strokeRect(0, 0, 10, 18);
+  ctx.restore();
+  ctx.fillStyle = "#888";
+  ctx.fillRect(24, -62, 34, 3);            // a shiny stripe on top
+  // BANG! A little yellow star of light when it shoots.
+  if (muzzleFlash > 0) {
+    ctx.fillStyle = "#fff36b";
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const angle = i / 10 * Math.PI * 2, r = i % 2 === 0 ? 16 : 6;
+      ctx.lineTo(66 + Math.cos(angle) * r, -57 + Math.sin(angle) * r);
+    }
+    ctx.fill();
+  }
+  // Head.
+  const headX = 28 + peckPush, headY = -88 + peckPush * 0.4;
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(headX, headY, 18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Comb (the red wobbly thing on top).
+  ctx.fillStyle = "#e0262b";
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.arc(headX - 8 + i * 7, headY - 18, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Beak.
+  ctx.fillStyle = "#f5a300";
+  ctx.beginPath();
+  ctx.moveTo(headX + 14, headY - 4);
+  ctx.lineTo(headX + 32, headY + 2);
+  ctx.lineTo(headX + 14, headY + 7);
+  ctx.fill();
+  // Wattle (the red dangly bit under the beak).
+  ctx.fillStyle = "#e0262b";
+  ctx.beginPath();
+  ctx.ellipse(headX + 12, headY + 13, 4, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Eye: determined!
+  ctx.fillStyle = "#000";
+  ctx.beginPath();
+  ctx.arc(headX + 6, headY - 4, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(headX - 2, headY - 13);
+  ctx.lineTo(headX + 12, headY - 9);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// 🌵 A CACTUS. (x, y) = where it touches the ground.
+function drawCactus(cactus, time) {
+  const x = cactus.x - cameraX, y = cactus.y;
+  drawShadow(x, y, 30);
+  // 💪 Buff cactuses get a health bar over their head, so you can see the 10 hits.
+  if (cactus.buff && cactus.state !== "dead") {
+    const barTop = y - 110 * cactus.size - 25;
+    ctx.fillStyle = "rgba(0,0,0,0.5)";
+    ctx.fillRect(x - 32, barTop, 64, 9);
+    ctx.fillStyle = "#ff3b30";
+    ctx.fillRect(x - 30, barTop + 2, 60 * cactus.health / cactus.maxHealth, 5);
+  }
+  ctx.save();
+  ctx.translate(x, y);
+  const facing = chicken.x < cactus.x ? -1 : 1;
+  ctx.scale(facing * cactus.size, cactus.size);   // flip to face the chicken, and grow if buff
+  // Leaning: back for the windup, forward for the POKE, over for dead.
+  let lean = Math.sin(time / 200 + cactus.y) * 0.04;   // a little wobble while walking
+  if (cactus.state === "windup") lean = -0.3;
+  if (cactus.state === "poke") lean = 0.35;
+  if (cactus.state === "dead") lean = Math.min(1.5, cactus.deadTime * 4);
+  ctx.rotate(lean);
+  const flash = cactus.state === "hurt" && Math.floor(time / 50) % 2 === 0;
+  const green = flash ? "#ffffff" : "#3fa34d", dark = "#24703a";
+
+  // Arms (an L shape on each side).
+  ctx.strokeStyle = dark;
+  ctx.lineWidth = 18;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(-20, -55); ctx.lineTo(-38, -55); ctx.lineTo(-38, -85);
+  ctx.moveTo(20, -45);  ctx.lineTo(38, -45);  ctx.lineTo(38, -72);
+  ctx.stroke();
+  ctx.strokeStyle = green;
+  ctx.lineWidth = 12;
+  ctx.stroke();
+  // 💪 BUFF: giant bulging biceps on both arms!
+  if (cactus.buff) {
+    const flex = Math.sin(time / 150) * 2;    // flexing...
+    ctx.fillStyle = green;
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = 3;
+    for (const [bx, by] of [[-38, -68], [38, -58]]) {
+      ctx.beginPath();
+      ctx.ellipse(bx, by, 14 + flex, 11 + flex, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  // Body: a tall rounded shape (wider if buff).
+  const bodyWidth = cactus.buff ? 56 : 44;
+  ctx.fillStyle = green;
+  ctx.strokeStyle = dark;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(-bodyWidth / 2, -110, bodyWidth, 110, 20);
+  else ctx.rect(-bodyWidth / 2, -110, bodyWidth, 110);
+  ctx.fill();      // color in the body FIRST...
+  ctx.stroke();
+  // ...THEN draw the six-pack on top. 💪 (Starting a new shape before
+  // coloring in the old one erases it — that's how the body went invisible!)
+  if (cactus.buff) {
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -55); ctx.lineTo(0, -20);
+    for (const ay of [-50, -38, -26]) { ctx.moveTo(-10, ay); ctx.lineTo(10, ay); }
+    ctx.stroke();
+  }
+  // Spikes! Little lines all over.
+  ctx.strokeStyle = "#fffbe0";
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 12; i++) {
+    const sx = (i % 2 === 0 ? -22 : 22), sy = -100 + i * 8;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx + Math.sign(sx) * 8, sy - 3);
+    ctx.stroke();
+  }
+  // Angry face.
+  ctx.fillStyle = "#fff";
+  ctx.beginPath(); ctx.arc(-6, -80, 6, 0, Math.PI * 2); ctx.arc(10, -80, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#000";
+  ctx.beginPath(); ctx.arc(-4, -79, 3, 0, Math.PI * 2); ctx.arc(12, -79, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-14, -92); ctx.lineTo(-1, -86);     // angry eyebrows
+  ctx.moveTo(18, -92);  ctx.lineTo(5, -86);
+  ctx.moveTo(-6, -64);  ctx.quadraticCurveTo(3, -70, 12, -64);   // frown
+  ctx.stroke();
+  ctx.restore();
+}
+
+// The PEW shots: glowing yellow streaks.
+function drawBullets() {
+  for (const bullet of bullets) {
+    const x = bullet.x - cameraX, y = bullet.y - bullet.height;
+    const tail = -Math.sign(bullet.speed) * 28;
+    ctx.strokeStyle = "rgba(255, 240, 100, 0.5)";
+    ctx.lineWidth = 9;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + tail, y);
+    ctx.stroke();
+    ctx.strokeStyle = "#fffbe0";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+  }
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.save();
+    ctx.translate(p.x - cameraX, p.y);
+    ctx.rotate(p.spin);
+    ctx.globalAlpha = Math.min(1, p.life * 2);
+    if (p.kind === "feather") { ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.ellipse(0, 0, 8, 3, 0, 0, Math.PI * 2); ctx.fill(); }
+    if (p.kind === "dust")    { ctx.fillStyle = "#d8b27a"; ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill(); }
+    if (p.kind === "spike")   { ctx.strokeStyle = "#fffbe0"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-5, 0); ctx.lineTo(5, 0); ctx.stroke(); }
+    ctx.restore();
+  }
+}
+
+function drawHud(time) {
+  // Health bar.
+  ctx.fillStyle = "rgba(0,0,0,0.4)";
+  ctx.fillRect(20, 20, 250, 26);
+  ctx.fillStyle = chicken.health > 30 ? "#4cd964" : "#ff3b30";
+  ctx.fillRect(23, 23, 244 * chicken.health / chickenHealth, 20);
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 16px sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText("🐔 CHICKEN", 28, 40);
+  // 🔫 How fast the pistol shoots right now. (1 ÷ wait time = shots per second)
+  const shotsPerSecond = 1 / timeBetweenShots();
+  ctx.fillStyle = "rgba(0,0,0,0.4)";
+  ctx.fillRect(20, 52, 250, 24);
+  ctx.fillStyle = "#ffd60a";
+  ctx.fillRect(23, 55, 244 * Math.min(1, shotsPerSecond / (1 / fastestShot)), 18);
+  ctx.fillStyle = "#fff";
+  ctx.fillText(`🔫 ${shotsPerSecond.toFixed(1)} shots/sec${shotsPerSecond >= 1 / fastestShot - 0.01 ? "  MAX!" : ""}`, 28, 70);
+  // Score.
+  ctx.textAlign = "right";
+  ctx.font = "bold 22px sans-serif";
+  ctx.fillText("🌵 smashed: " + smashed, viewWidth - 20, 42);
+  // "GO!" arrow when the wave is cleared.
+  if (started && !fightingWave && !gameOver && Math.floor(time / 400) % 2 === 0) {
+    ctx.textAlign = "center";
+    ctx.font = "bold 48px sans-serif";
+    ctx.fillStyle = "#fff";
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = 5;
+    ctx.strokeText("GO! →", viewWidth - 130, 200);
+    ctx.fillText("GO! →", viewWidth - 130, 200);
+  }
+}
+
+function drawBigText(line1, line2) {
+  ctx.fillStyle = "rgba(0,0,0,0.5)";
+  ctx.fillRect(0, 0, viewWidth, viewHeight);
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.font = "bold 56px sans-serif";
+  ctx.fillText(line1, viewWidth / 2, viewHeight / 2 - 20);
+  ctx.font = "22px sans-serif";
+  ctx.fillText(line2, viewWidth / 2, viewHeight / 2 + 30);
+}
+
+function drawTouchControls() {
+  if (!("ontouchstart" in window)) return;
+  // Where the buttons go (in real screen pixels, for touch):
+  // SHOOT in the bottom-right corner, PECK just to the left of it.
+  shootButton.x = window.innerWidth - 85;
+  shootButton.y = window.innerHeight - 90;
+  peckButton.x = window.innerWidth - 220;
+  peckButton.y = window.innerHeight - 70;
+  peckButton.radius = 48;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (const [button, label] of [[shootButton, "SHOOT"], [peckButton, "PECK"]]) {
+    ctx.fillStyle = button.id !== null ? "rgba(255,255,255,0.6)" : "rgba(255,255,255,0.3)";
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(button.x, button.y, button.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#000";
+    ctx.font = "bold 18px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(label, button.x, button.y + 6);
+  }
+  // The thumb stick, while your thumb is down.
+  if (stick.id !== null) {
+    ctx.strokeStyle = "rgba(255,255,255,0.6)";
+    ctx.beginPath();
+    ctx.arc(stick.startX, stick.startY, 50, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,0.6)";
+    ctx.beginPath();
+    ctx.arc(stick.x, stick.y, 22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function draw(time) {
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);   // pretend the screen is 600 tall
+  drawBackground(time);
+
+  // Draw everyone from back to front (higher on the screen = farther away),
+  // so things in front cover things behind.
+  const everyone = [{ y: chicken.y, draw: () => drawChicken(chicken.x - cameraX, chicken.y, time) }];
+  for (const cactus of cactuses) everyone.push({ y: cactus.y, draw: () => drawCactus(cactus, time) });
+  everyone.sort((a, b) => a.y - b.y);
+  for (const thing of everyone) thing.draw();
+
+  drawBullets();
+  drawParticles();
+  drawHud(time);
+  if (!started) drawBigText("CHICKEN vs CACTUS", "WASD to walk · hold K to shoot · SPACE to peck · click to start");
+  if (gameOver) drawBigText("POKED TOO MUCH!", `you smashed ${smashed} cactuses · press R or tap to try again`);
+  drawTouchControls();
+}
+
+// ---------------------------------------------------------------------
+//  THE GAME LOOP
+// ---------------------------------------------------------------------
+let lastTime = performance.now();
+function gameLoop(now) {
+  const seconds = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+  update(seconds);
+  draw(now);
+  requestAnimationFrame(gameLoop);
+}
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
